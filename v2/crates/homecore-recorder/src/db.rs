@@ -26,6 +26,19 @@ use homecore::StateMachine;
 use crate::dedup::fnv64a_hash;
 use crate::schema::ALL_DDL;
 
+// Preserve the narrow `sqlx::*` call surface used in this module while
+// depending only on SQLx core + SQLite. The umbrella crate resolves unused
+// database backends into Cargo.lock, including MySQL's vulnerable RSA stack.
+mod sqlx {
+    pub use sqlx_core::error::Error;
+    pub use sqlx_core::query::query;
+    pub use sqlx_core::query_as::query_as;
+
+    pub mod sqlite {
+        pub use sqlx_sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
+    }
+}
+
 type SearchStateRecord = (
     i64,
     String,
@@ -808,6 +821,22 @@ mod tests {
         Recorder::open("sqlite::memory:")
             .await
             .expect("open in-memory DB")
+    }
+
+    /// RUSTSEC-2026-0459: the bundled SQLite must be >= 3.54.0. Guards the
+    /// vendored sqlx-sqlite patch against a lockfile walking libsqlite3-sys back.
+    #[tokio::test]
+    async fn bundled_sqlite_includes_wal_page_size_fix() {
+        let recorder = open_memory().await;
+        let (version,): (String,) = sqlx::query_as("SELECT sqlite_version()")
+            .fetch_one(&recorder.pool)
+            .await
+            .unwrap();
+        let parts: Vec<u32> = version.split('.').map(|s| s.parse().unwrap()).collect();
+        assert!(
+            parts.as_slice() >= [3, 54, 0].as_slice(),
+            "RUSTSEC-2026-0459 requires SQLite >= 3.54.0; loaded {version}"
+        );
     }
 
     fn entity(s: &str) -> EntityId {
